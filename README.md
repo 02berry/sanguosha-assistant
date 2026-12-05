@@ -32,3 +32,5 @@ Set-Location sgs_qibusha
 ```
 
 账号体检档案、鱼获统计和运行日志保存在当前用户的本机应用数据目录。
+
+各模块可运行 `.venv\Scripts\python.exe -m unittest discover -s tests -q`。依赖本机历史实拍的测试，在只有源码的检出中自动跳过。

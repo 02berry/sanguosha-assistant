@@ -110,7 +110,9 @@ class TargetProfileTests(unittest.TestCase):
         from farm_daily_chests import bind_chests
         from farm_station import station_account
 
-        with TemporaryDirectory(dir=ROOT / "test_temp") as temporary, patch.dict(
+        scratch = ROOT / "test_temp"
+        scratch.mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=scratch) as temporary, patch.dict(
             os.environ, {"LOCALAPPDATA": temporary}, clear=True
         ), patch("farm_daily_chests.map_account", side_effect=AssertionError("不应读取外观")):
             profile = FarmAccountProfile()
