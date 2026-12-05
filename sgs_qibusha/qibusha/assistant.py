@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+import ctypes
 import json
 import os
 from queue import Empty, Queue
@@ -9,13 +10,22 @@ from threading import Thread
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from PIL import Image, ImageOps, ImageTk
+
+from .__main__ import DATA
 from .adb import DeviceError
+from .daily import AccountStore
 from .daily_ui import DailyPage
 from .desktop import describe
-from .diagnostics import HELP, diagnose, diagnostic_log, format_diagnostic, record_diagnostic
+from .desktop_focus import EmulatorFocus
+from .diagnostics import diagnose, diagnostic_log, format_diagnostic, record_diagnostic
 from .embedded import EmbeddedPage
 from .emulators import AUTO, CLIENTS, installed_emulators
 from .gui import Window
+
+
+PAGES = ("日常", "阿超钓鱼", "七步杀", "屯田", "鸣谢")
+CURRENT_ACCOUNT = "当前账号"
 
 
 class Assistant:
@@ -31,66 +41,105 @@ class Assistant:
         self.device_choice = tk.StringVar(value=AUTO)
         self.client = tk.StringVar(value=AUTO)
         self.device_status = tk.StringVar(value="等待连接")
+        self.store = AccountStore()
+        self.emulator_focus = EmulatorFocus()
+        self.selected_player = None
+        self.account_label = tk.StringVar(value=CURRENT_ACCOUNT)
+        self.account_choices = {}
+        self.account_boxes = []
+        self.applying_profile = False
         root.title("三国杀助手")
-        root.geometry("1040x775" if tab == "日常" else "1000x660")
-        root.minsize(860, 590)
+        root.geometry("1040x775" if tab == "日常" else "1000x760")
+        root.minsize(920, 650)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.report_callback_exception = self.callback_error
-        self.bar = ttk.Frame(root, padding=(11, 7))
+        self.build_banner()
+        self.bar = ttk.Frame(root, padding=(10, 4))
         self.bar.pack(fill="x")
         ttk.Label(self.bar, text="模拟器").pack(side="left", padx=(0, 4))
         self.emulator_box = ttk.Combobox(self.bar, values=(AUTO, "雷电", "MuMu"), textvariable=self.device_choice,
-                                         state="readonly", width=10)
+                                         state="readonly", width=8)
         self.emulator_box.pack(side="left", padx=(0, 9))
         describe(self.emulator_box, "自动识别已打开三国杀的模拟器。指定雷电或 MuMu 后，运行时可启动所选项。")
         ttk.Label(self.bar, text="客户端").pack(side="left", padx=(0, 4))
         self.client_box = ttk.Combobox(self.bar, values=(AUTO, *CLIENTS), textvariable=self.client,
-                                       state="readonly", width=10)
+                                       state="readonly", width=8)
         self.client_box.pack(side="left", padx=(0, 8))
         describe(self.client_box, "自动使用当前三国杀渠道，也可指定官方版、九游或 OPPO。四个页签共用这个选择。")
         self.refresh_button = ttk.Button(self.bar, text="刷新设备", command=self.refresh)
         self.refresh_button.pack(side="left", padx=(0, 8))
-        ttk.Label(self.bar, textvariable=self.device_status, style="Muted.TLabel").pack(side="left")
+        self.status_bar = ttk.Frame(root, padding=(10, 1))
+        self.status_bar.pack(fill="x")
+        ttk.Label(self.status_bar, textvariable=self.device_status, style="Muted.TLabel").pack(side="left")
         self.run_status = tk.StringVar(value="空闲")
-        self.help_button = ttk.Button(self.bar, text="故障排查", command=self.show_diagnostics)
+        self.help_button = ttk.Button(self.status_bar, text="故障排查", command=self.show_diagnostics)
         self.help_button.pack(side="right", padx=(9, 0))
-        ttk.Label(self.bar, textvariable=self.run_status, style="Section.TLabel").pack(side="right")
+        describe(self.help_button, "查看上次异常的原因和排查方法，也可复制详情用于反馈。")
+        ttk.Label(self.status_bar, textvariable=self.run_status, style="Section.TLabel").pack(side="right")
 
-        self.tabs = ttk.Notebook(root, padding=0)
-        self.tabs.pack(fill="both", expand=True, padx=10, pady=(0, 9))
-        self.frames = {}
-        for name in ("日常", "钓鱼", "七步杀", "屯田", "鸣谢"):
-            frame = self.frames[name] = ttk.Frame(self.tabs)
-            self.tabs.add(frame, text=name, padding=0)
+        self.content = ttk.Frame(root)
+        self.content.pack(fill="both", expand=True, padx=10, pady=(3, 9))
+        self.frames = {name: ttk.Frame(self.content) for name in PAGES}
         self.seven = Window(root, initial_stage=stage, host=self, parent=self.frames["七步杀"])
         style = ttk.Style(root)
-        style.configure("TNotebook", borderwidth=1, tabmargins=(0, 0, 0, 0))
-        style.layout("TNotebook.Tab", [
-            ("Notebook.tab", {"sticky": "nswe", "children": [
-                ("Notebook.padding", {"side": "top", "sticky": "nswe", "children": [
-                    ("Notebook.label", {"side": "top", "sticky": ""}),
-                ]}),
-            ]}),
-        ])
-        style.configure("TNotebook.Tab", padding=(16, 6), background="#E7EAF5", foreground="#33415E")
-        style.map("TNotebook.Tab", background=[("selected", "#F5DCEB")], foreground=[("selected", "#682D55")],
-                  expand=[("selected", (0, 0, 0, 0)), ("!selected", (0, 0, 0, 0))],
-                  padding=[("selected", (16, 6)), ("!selected", (16, 6))])
+        style.layout("Nav.TButton", [("Button.border", {"sticky": "nswe", "children": [
+            ("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]}),
+        ]})])
+        style.configure("Nav.TButton", padding=(10, 5), background="#E7EAF5", foreground="#33415E")
+        style.layout("Selected.Nav.TButton", style.layout("Nav.TButton"))
+        style.configure("Selected.Nav.TButton", background="#F5DCEB", foreground="#682D55")
+        self.nav = {}
+        for name in reversed(PAGES):
+            button = self.nav[name] = ttk.Button(self.bar, text=name, style="Nav.TButton",
+                                                 command=lambda page=name: self.show_tab(page))
+            button.pack(side="right", padx=(3, 0))
         self.daily = DailyPage(self, self.frames["日常"])
-        self.pages = {"日常": self.daily, "钓鱼": EmbeddedPage(self, self.frames["钓鱼"], "钓鱼", "fishing"),
+        fish_controls = ttk.Frame(self.frames["阿超钓鱼"], padding=(8, 1))
+        fish_controls.pack(fill="x")
+        ttk.Label(fish_controls, text="角色").pack(side="left", padx=(0, 5))
+        self.account_picker(fish_controls).pack(side="left")
+        self.pages = {"日常": self.daily, "阿超钓鱼": EmbeddedPage(self, self.frames["阿超钓鱼"], "阿超钓鱼", "fishing"),
                       "屯田": EmbeddedPage(self, self.frames["屯田"], "屯田", "farm")}
         self.build_credits(self.frames["鸣谢"])
         for variable in (self.client, self.device_choice):
             variable.trace_add("write", lambda *_: self.update_selection())
-        self.tabs.bind("<<NotebookTabChanged>>", self.on_tab)
-        self.tabs.select(self.frames[tab])
+        self.tab = None
+        self.reload_accounts()
+        self.show_tab("阿超钓鱼" if tab == "钓鱼" else tab)
         root.after(100, self.tick)
         self.refresh()
 
-    def active_page(self):
-        return self.pages.get(self.tabs.tab(self.tabs.select(), "text"))
+    def build_banner(self):
+        self.banner = tk.Canvas(self.root, height=108, highlightthickness=0, bg="#E7EAF5")
+        self.banner.pack(fill="x")
+        with Image.open(DATA / "ui" / "assistant_banner.png") as image:
+            source = image.convert("RGB")
+        item = self.banner.create_image(0, 0, anchor="nw")
 
-    def on_tab(self, _event=None):
+        def resize(event):
+            shown = ImageOps.fit(source, (max(1, event.width), max(1, event.height)),
+                                 Image.Resampling.LANCZOS, centering=(.5, .19))
+            self.banner_photo = ImageTk.PhotoImage(shown, master=self.root)
+            self.banner.itemconfigure(item, image=self.banner_photo)
+
+        self.banner.bind("<Configure>", resize)
+        if os.name == "nt":
+            icon = str(DATA / "ui" / "dragon_fish.ico")
+            self.root.iconbitmap(default=icon)
+            self.root.iconbitmap(icon)
+
+    def active_page(self):
+        return self.pages.get(self.tab)
+
+    def show_tab(self, name):
+        if self.tab == name:
+            return
+        if self.tab is not None:
+            self.frames[self.tab].pack_forget()
+            self.nav[self.tab].configure(style="Nav.TButton")
+        self.tab = name
+        self.frames[name].pack(fill="both", expand=True)
+        self.nav[name].configure(style="Selected.Nav.TButton")
         page = self.active_page()
         if isinstance(page, EmbeddedPage):
             page.open()
@@ -101,9 +150,10 @@ class Assistant:
         minimum = page.minimum if isinstance(page, EmbeddedPage) else None
         if minimum:
             width, height = minimum
-            chrome = self.bar.winfo_reqheight() + 42 if page.mode == "fishing" else 130
-            height = min(max(590, height + chrome), self.root.winfo_screenheight() - 70)
-            width = min(max(860, width + 28), self.root.winfo_screenwidth() - 32)
+            chrome = (self.bar.winfo_reqheight() + self.status_bar.winfo_reqheight()
+                      + self.banner.winfo_reqheight() + 16)
+            height = min(max(650, height + chrome), self.root.winfo_screenheight() - 70)
+            width = min(max(920, width + 28), self.root.winfo_screenwidth() - 32)
             self.root.minsize(width, height)
             if self.root.state() == "normal" and (width > self.root.winfo_width() or height > self.root.winfo_height()):
                 width = max(width, self.root.winfo_width())
@@ -112,13 +162,61 @@ class Assistant:
                 y = min(self.root.winfo_y(), self.root.winfo_screenheight() - height - 50)
                 self.root.geometry(f"{width}x{height}{x:+d}{y:+d}")
         else:
-            self.root.minsize(860, 590)
+            self.root.minsize(920, 650)
 
     def update_selection(self):
+        if self.applying_profile:
+            return
+        self.select_account(None)
+
+    def account_picker(self, parent):
+        box = ttk.Combobox(parent, state="readonly", width=16, textvariable=self.account_label,
+                           values=(CURRENT_ACCOUNT, *self.account_choices))
+        box.bind("<<ComboboxSelected>>", lambda _event: self.select_account(self.account_choices.get(self.account_label.get())))
+        self.account_boxes.append(box)
+        return box
+
+    def reload_accounts(self, player=None):
+        try:
+            profiles = self.store.all()
+        except (OSError, ValueError) as error:
+            self.note_incident(diagnose(error, mode="日常", code="SGS-402"))
+            profiles = {}
+        self.account_choices = {}
+        for index, (key, profile) in enumerate(profiles.items(), 1):
+            label = profile.get("nickname") or f"未命名账号 {index}"
+            if label == CURRENT_ACCOUNT or label in self.account_choices:
+                label = f"{label}（{profile.get('channel') or '角色'} {index}）"
+            while label in self.account_choices:
+                label += "·"
+            self.account_choices[label] = key
+        for box in self.account_boxes:
+            box.configure(values=(CURRENT_ACCOUNT, *self.account_choices))
+        self.select_account(player, profiles=profiles)
+
+    def select_account(self, player, *, profiles=None):
+        profile = (profiles.get(player, {}) if profiles is not None else self.store.get(player)) if player else {}
+        self.selected_player = player if profile else None
+        self.account_label.set(next((name for name, key in self.account_choices.items() if key == self.selected_player),
+                                    CURRENT_ACCOUNT))
+        self.applying_profile = True
+        try:
+            if profile.get("emulator") in ("雷电", "MuMu"):
+                self.device_choice.set(profile["emulator"])
+            if profile.get("channel") in CLIENTS:
+                self.client.set(profile["channel"])
+        finally:
+            self.applying_profile = False
         for page in self.pages.values():
             if isinstance(page, EmbeddedPage):
                 page.selection()
-        self.daily.selection_changed()
+        self.daily.selection_changed(self.selected_player, profile)
+        self.seven.show_account_progress(profile.get("seven"))
+
+    def account_route(self):
+        player = self.selected_player
+        profile = self.store.get(player) if player else {}
+        return player, profile.get("instance_index")
 
     def build_credits(self, panel):
         body = ttk.Frame(panel, padding=(21, 15))
@@ -153,6 +251,8 @@ class Assistant:
         state = "disabled" if self.owner else "readonly"
         self.emulator_box.configure(state=state)
         self.client_box.configure(state=state)
+        for box in self.account_boxes:
+            box.configure(state=state)
         self.refresh_button.configure(state="disabled" if self.owner or self.refreshing else "normal")
         self.seven.start_button.configure(state="normal" if self.seven.can_start() else "disabled")
         self.seven.single_button.configure(state="normal" if self.seven.viewing and self.seven.can_start() else "disabled")
@@ -176,13 +276,12 @@ class Assistant:
         Thread(target=discover, daemon=True).start()
 
     def callback_error(self, _kind, error, _traceback):
-        current = self.tabs.tab(self.tabs.select(), "text") if hasattr(self, "tabs") else "助手"
+        current = getattr(self, "tab", None) or "助手"
         self.note_incident(diagnose(error, mode=current, emulator=self.device_choice.get()))
 
     def note_incident(self, item):
         self.latest_incident = item
         record_diagnostic(item)
-        self.help_button.configure(text=f"故障排查 · {item['code']}")
         if self.incident_window is not None and self.incident_window.winfo_exists():
             self.fill_diagnostics()
 
@@ -200,10 +299,11 @@ class Assistant:
         if latest and latest.get("step"):
             body += f"\n现场  {latest['step']}"
         self.copy_incident = body
-        listing = "\n\n".join(f"{code}  {title}\n{action}" for code, (title, action) in HELP.items())
+        readable = (f"{latest['title']}\n{latest['detail']}\n\n{latest['action']}"
+                    if latest else "暂无异常记录。运行遇到问题时，这里会显示原因和排查方法。")
         self.incident_text.configure(state="normal")
         self.incident_text.delete("1.0", "end")
-        self.incident_text.insert("1.0", f"{body}\n\n错误码索引\n\n{listing}")
+        self.incident_text.insert("1.0", readable)
         self.incident_text.configure(state="disabled")
 
     def show_diagnostics(self):
@@ -237,6 +337,7 @@ class Assistant:
         self.fill_diagnostics()
 
     def tick(self):
+        self.emulator_focus.update()
         try:
             for _ in range(120):
                 name, kind, value = self.events.get_nowait()
@@ -267,12 +368,14 @@ class Assistant:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tab", choices=("日常", "钓鱼", "七步杀", "屯田", "鸣谢"), default="七步杀")
+    parser.add_argument("--tab", choices=(*PAGES, "钓鱼"), default="七步杀")
     parser.add_argument("--preview-stage", type=int)
     parser.add_argument("--emulator", choices=(AUTO, "雷电", "MuMu"), default=AUTO)
     parser.add_argument("--client", choices=(AUTO, *CLIENTS), default=AUTO)
     parser.add_argument("--inspect-account", action="store_true", help="打开日常页并读取当前账号档案")
     args = parser.parse_args()
+    if os.name == "nt":
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("02berry.SanguoshaAssistant")
     root = tk.Tk()
     try:
         app = Assistant(root, tab="日常" if args.inspect_account else args.tab, stage=args.preview_stage)

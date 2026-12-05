@@ -20,6 +20,7 @@ from qibusha.daily_tree import BUBBLE_FILENAMES
 TEMPLATE_KEYS = {"template", "hand_template"}
 FIXED_UI_ASSETS = ("ui/dying_response.png", "ui/card_suit_shapes.png", "ui/stage98/g98_dismantle_panel_title.png",
                    "ui/double_sword_offer_text.png", "ui/feather_fan_convert_text.png",
+                   "ui/assistant_banner.png", "ui/dragon_fish.ico",
                    *(f"ui/daily/{name}" for name in BUBBLE_FILENAMES))
 
 

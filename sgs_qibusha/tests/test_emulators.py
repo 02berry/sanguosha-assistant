@@ -14,8 +14,8 @@ class EmulatorSelectionTests(unittest.TestCase):
         self.ld = Mock(name="雷电")
         self.mumu = Mock(name="MuMu")
         self.emulators = {"雷电": self.ld, "MuMu": self.mumu}
-        self.ld_connection = SimpleNamespace(foreground=lambda: CLIENTS["官方版"])
-        self.mumu_connection = SimpleNamespace(foreground=lambda: CLIENTS["OPPO"])
+        self.ld_connection = SimpleNamespace(foreground=lambda: CLIENTS["官方版"], emulator=SimpleNamespace(name="雷电"))
+        self.mumu_connection = SimpleNamespace(foreground=lambda: CLIENTS["OPPO"], emulator=SimpleNamespace(name="MuMu"))
         self.wait = Mock()
 
     def test_explicit_client_detects_its_unique_foreground(self):
@@ -30,6 +30,17 @@ class EmulatorSelectionTests(unittest.TestCase):
         with patch("qibusha.emulators.connect_running", side_effect=[self.ld_connection, self.mumu_connection]):
             with self.assertRaisesRegex(DeviceError, "请指定模拟器"):
                 select_connection(self.emulators, AUTO, AUTO, self.wait)
+
+    def test_frontmost_emulator_resolves_two_matching_auto_clients(self):
+        for preferred, target, package in (("雷电", self.ld_connection, "官方版"), ("MuMu", self.mumu_connection, "OPPO")):
+            with patch("qibusha.emulators.connect_running", side_effect=[self.ld_connection, self.mumu_connection]):
+                self.assertEqual(select_connection(self.emulators, AUTO, AUTO, self.wait, preferred=preferred),
+                                 (target, CLIENTS[package]))
+
+    def test_frontmost_emulator_does_not_override_explicit_client(self):
+        with patch("qibusha.emulators.connect_running", side_effect=[self.ld_connection, self.mumu_connection]):
+            result = select_connection(self.emulators, AUTO, "OPPO", self.wait, preferred="雷电")
+        self.assertEqual(result, (self.mumu_connection, CLIENTS["OPPO"]))
 
     def test_explicit_offline_mumu_launches_only_mumu(self):
         self.wait.return_value = self.mumu_connection

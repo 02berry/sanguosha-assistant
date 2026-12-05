@@ -186,13 +186,16 @@ def connect_running(emulator):
     return None
 
 
-def select_connection(emulators, emulator_name, client_name, wait, *, start_emulator=True, selected=None):
+def select_connection(emulators, emulator_name, client_name, wait, *, start_emulator=True, selected=None,
+                      instance_index=None, preferred=None):
     package = CLIENTS.get(client_name)
     if emulator_name != AUTO:
         emulator = emulators.get(emulator_name)
         if emulator is None:
             raise DeviceError(f"未找到{emulator_name}安装目录")
-        if emulator.name == "MuMu":
+        if instance_index is not None:
+            emulator = replace(emulator, index=instance_index)
+        elif emulator.name == "MuMu":
             emulator = emulator.choose_mumu_instance()
         if selected:
             selected(emulator)
@@ -222,7 +225,10 @@ def select_connection(emulators, emulator_name, client_name, wait, *, start_emul
         matching = [item for item, foreground in discovered if
                     foreground == package] if package else [
                         item for item, foreground in discovered if foreground in CLIENTS.values()]
-        if len(matching) == 1:
+        foreground = [item for item in matching if item.emulator.name == preferred] if preferred else []
+        if len(foreground) == 1:
+            connection = foreground[0]
+        elif len(matching) == 1:
             connection = matching[0]
         elif package and not matching and len(discovered) == 1:
             connection = discovered[0][0]

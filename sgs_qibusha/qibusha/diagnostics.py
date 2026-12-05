@@ -18,7 +18,7 @@ HELP = {
     "SGS-105": ("画面未就绪或截取失败", "还原模拟器窗口并打开目标玩法，确认画面完整、已载入并使用横屏。在兼容取图模式下保持游戏窗口可见。"),
     "SGS-106": ("另一项任务占用设备", "停止助手正在运行的任务，等顶部状态显示空闲后再试。"),
     "SGS-107": ("登录、断线或顶号", "回到所选模拟器，在三国杀内确认当前账号并恢复连接，再启动任务。"),
-    "SGS-108": ("账号与当前体检档案不一致", "日常 → 体检账号。核对遮盖后的玩家 ID 与渠道后再运行。"),
+    "SGS-108": ("登录角色与所选账号不一致", "确认模拟器内已登录所选昵称对应的角色，或在日常的「个性化账号」重新读取。"),
     "SGS-109": ("客户端或模拟器启动失败", "打开对应模拟器，确认目标渠道已安装并可手动进入游戏。回助手刷新设备。"),
     "SGS-201": ("MuMu 应用保活未能确认关闭", MUMU_SETTINGS + MUMU_RETRY),
     "SGS-202": ("MuMu 钓鱼时退回安卓桌面", MUMU_SETTINGS + MUMU_RETRY + "若开关已关闭，检查游戏是否闪退。"),
@@ -55,7 +55,7 @@ def diagnose(error, *, mode, emulator="", code=None, step=None):
             code = "SGS-202"
         elif kind == "HostMemoryPressure" or any(s in detail for s in ("提交内存", "内存不足", "低内存")):
             code = "SGS-104"
-        elif any(s in detail for s in ("账号已切换", "重新体检", "玩家 ID")):
+        elif any(s in detail for s in ("账号已切换", "重新体检", "玩家 ID", "与所选账号档案不一致")):
             code = "SGS-108"
         elif kind == "LoginRequired" or any(s in detail for s in ("顶号", "掉线", "断线", "登录", "重新连接")):
             code = "SGS-107"

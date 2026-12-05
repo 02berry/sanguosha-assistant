@@ -36,6 +36,8 @@ CATCH_LAST_SAMPLE_LEAD = .075
 LIFT_LEAD_FAST = .068
 READY_CONFIRM_DELAY = .20
 CAST_RETRY_DELAY = 2.65
+FIRST_CAST_SETTLE_DELAY = 4.2
+HOME_CONFIRM_DELAY = .45
 BAIT_EXHAUSTED = "可用鱼饵已耗尽"
 BAIT_UNAVAILABLE = "鱼饵列表已检查完，未找到可用鱼饵"
 UNIDENTIFIED = "未识别"
@@ -144,6 +146,7 @@ class Session:
         self.ready_candidate = None
         self.cast_departed = False
         self.cast_hidden_since = None
+        self.first_cast_recovered = False
         self.in_round = False
         self.round_start = 0.
         self.round_warned = False
@@ -401,15 +404,18 @@ class Session:
         if self.observe or now - self.scene_since < .18 or now - self.action_time < .35:
             return
         retry = False
+        first_pending = self.in_round and self.stats["attempts"] == 1 and self.tier is None and self.lift_start is None
         if self.in_round and self.action == "抛竿" and self.scene_actions:
-            if self.cast_departed:
+            if self.cast_departed and not first_pending:
                 self.abandon_round(now, "抛竿后回到准备界面，本竿无结算")
-            elif now - self.action_time < CAST_RETRY_DELAY:
+            elif now - self.action_time < (FIRST_CAST_SETTLE_DELAY if first_pending else CAST_RETRY_DELAY):
                 return
             elif self.scene_actions >= 2:
                 return "抛竿未得到游戏确认，请检查鱼饵或游戏提示"
             else:
                 retry = True
+        elif first_pending and self.action == "重新进入首竿":
+            retry = True
         elif self.in_round:
             self.abandon_round(now, "画面已回到抛竿，本竿无结算")
         if self.reached_limit() and not self.in_round:
@@ -428,11 +434,14 @@ class Session:
                 self.bait_unchanged = 0
                 self.note("打开鱼饵列表检查可用库存")
             return
-        if self.gesture("抛竿", REEL, (REEL[0], 295), 155, native=self.prefer_native_cast or retry):
+        if self.gesture("抛竿", REEL, (REEL[0], 295), 155,
+                        native=self.prefer_native_cast or retry or self.stats["attempts"] == 0):
             self.bait_open = False
             if not self.in_round:
                 self.start_round(now)
             elif retry:
+                self.round_start = now
+                self.cast_departed = False
                 self.note("仍确认停在抛竿界面，用兼容滑动重试同一竿")
 
     def bait(self, now):
@@ -719,9 +728,15 @@ class Session:
         frame = self.vision.frame
         previous = self.ready_candidate
         if previous is None or previous[0] != button:
-            self.ready_candidate = (button, now, frame)
+            self.ready_candidate = (button, now, frame, 1)
             return False
-        return frame is not previous[2] and now - previous[1] >= READY_CONFIRM_DELAY
+        if frame is previous[2]:
+            return False
+        count = previous[3] + 1
+        self.ready_candidate = (button, previous[1], frame, count)
+        if button == "start" and self.in_round:
+            return count >= 3 and now - previous[1] >= HOME_CONFIRM_DELAY
+        return now - previous[1] >= READY_CONFIRM_DELAY
 
     def unrecognized(self, now, *, during_cast=False):
         if self.in_round and self.scene == "cast" and self.lift_start is None and now - self.round_start <= 19:
@@ -796,7 +811,8 @@ class Session:
                     if v.find("ground_home_pin", (703, 282, 757, 332), 1).score < .70:
                         self.ready_candidate = None
                         return self.unrecognized(now)
-                    if self.action == "抛竿" and now - self.action_time < 1.55:
+                    if self.action == "抛竿" and now - self.action_time < FIRST_CAST_SETTLE_DELAY:
+                        self.ready_candidate = None
                         return self.unrecognized(now)
                 if (self.in_round or not self.scene) and not self.confirm_ready(button, now):
                     return self.unrecognized(now)
@@ -812,13 +828,21 @@ class Session:
                 return self.cast(now)
             self.set_status("阿超钓鱼 · 开始界面")
             if self.in_round:
+                first_pending = self.stats["attempts"] == 1 and self.tier is None and self.lift_start is None
+                if first_pending and not self.stop.is_set() and not self.first_cast_recovered:
+                    if self.gesture("重新进入首竿", REEL, native=True):
+                        self.first_cast_recovered = True
+                        self.note("连续确认已返回钓鱼主页，重新进入并继续记录同一首竿")
+                    return
+                if first_pending and self.action == "重新进入首竿" and now - self.action_time < 3.0:
+                    return
                 self.abandon_round(now, "游戏返回钓鱼主页，本竿无结算")
             if self.reached_limit():
                 return "已完成设定竿数"
             if self.scene_actions >= 4 and now - self.action_time > 1.0:
                 return "开始钓鱼后画面未切换，请检查游戏提示"
             if self.scene_actions < 4 and now - self.action_time > .9:
-                self.gesture("开始钓鱼", REEL)
+                self.gesture("开始钓鱼", REEL, native=self.stats["attempts"] == 0)
             return
         self.ready_candidate = None
         if self.ground_nav and not self.in_round:

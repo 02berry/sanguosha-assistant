@@ -3,7 +3,7 @@
 from threading import Event
 from unittest import TestCase, mock
 
-from fishing import CAST_RETRY_DELAY, Session
+from fishing import FIRST_CAST_SETTLE_DELAY, Session
 from vision import REEL
 
 
@@ -42,23 +42,26 @@ class CastStartupTest(TestCase):
         self.assertEqual(self.session.stats["failed"], 0)
         self.session.emulator.swipe.assert_not_called()
 
-    def test_unchanged_cached_home_frame_cannot_confirm_exit(self):
+    def test_cached_home_frames_do_not_exit_and_true_home_reopens_same_round(self):
         self.vision.main_button.return_value = "start"
         cached = object()
-        self.session.step(11.90, cached)
-        self.session.step(12.20, cached)
+        self.session.step(14.50, cached)
+        self.session.step(14.88, cached)
+        self.session.step(14.96, object())
+        self.session.emulator.native_swipe.assert_not_called()
+        self.session.step(15.00, object())
         self.assertTrue(self.session.in_round)
-        self.session.step(12.21, object())
-        self.assertFalse(self.session.in_round)
+        self.assertTrue(self.session.first_cast_recovered)
         self.assertEqual(self.session.stats["failed"], 0)
-        self.session.emulator.swipe.assert_called_once_with(*REEL, *REEL, 55)
+        self.assertEqual(self.session.stats["attempts"], 1)
+        self.session.emulator.native_swipe.assert_called_once_with(*REEL, *REEL, 55)
 
     def test_first_cast_retries_once_only_when_still_ready(self):
         self.vision.main_button.return_value = "cast"
         self.session.step(11.30, object())
         self.session.step(11.55, object())
         self.session.emulator.native_swipe.assert_not_called()
-        retry_time = 10.15 + CAST_RETRY_DELAY + .01
+        retry_time = 10.15 + FIRST_CAST_SETTLE_DELAY + .01
         self.session.step(retry_time, object())
         self.session.emulator.native_swipe.assert_called_once_with(*REEL, REEL[0], 295, 155)
         self.assertEqual(self.session.stats["attempts"], 1)

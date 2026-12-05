@@ -71,7 +71,7 @@ def main():
 
     def emit(kind, value):
         with lock:
-            print(json.dumps([kind, value], ensure_ascii=False), flush=True)
+            print(json.dumps([kind, value]), flush=True)
 
     def read_stop():
         # 直接读管道，避免解释器退出时仍有后台线程持有 Python 缓冲区的锁。

@@ -4,7 +4,9 @@ Windows 桌面助手，提供日常、钓鱼、七步杀和屯田四个玩法页
 
 ## 使用
 
-从 [GitHub Releases](https://github.com/02berry/sanguosha-assistant/releases) 下载 `SanguoshaAssistant.exe` 后双击。首次打开会自动准备运行文件，随后进入助手。雷电和 MuMu 同时运行时，在助手顶部手动选择本次要用的模拟器和客户端。
+从 [GitHub Releases](https://github.com/02berry/sanguosha-assistant/releases) 下载 `SanguoshaAssistant.exe` 后双击。首次打开会自动准备运行文件，随后进入助手。阿超钓鱼使用自动识别时优先选择前台模拟器及其正在运行的三国杀客户端。
+
+在日常页点击「个性化账号」可读取并保存当前角色，最多保存五份本地档案。阿超钓鱼或七步杀选中角色后，会启动档案对应的模拟器和客户端，并在执行前校验登录角色。
 
 ## 源码与构建
 

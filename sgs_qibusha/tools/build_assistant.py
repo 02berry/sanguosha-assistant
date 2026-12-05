@@ -27,6 +27,8 @@ def freeze(project, entry, name, workspace, data, *, console):
     command = [str(python), "-m", "PyInstaller", "--noconfirm", "--onedir", "--noupx",
                "--console" if console else "--windowed", "--name", name, "--paths", str(project),
                "--distpath", str(dist), "--workpath", str(workspace / "work"), "--specpath", str(workspace)]
+    if not console:
+        command.extend(("--icon", str(ROOT / "data" / "ui" / "dragon_fish.ico")))
     for path, destination in data:
         command.extend(("--add-data", f"{path}{os.pathsep}{destination}"))
     subprocess.run([*command, str(entry)], cwd=project, check=True)
@@ -50,8 +52,9 @@ def freeze_launcher(bundle, work, output):
     info.write_text(f'internal static class BuildInfo {{ public const string Id = "{identifier}"; }}\n', encoding="ascii")
     program = work / "SanguoshaAssistant.exe"
     launcher = Path(__file__).with_name("assistant_launcher.cs")
+    icon = ROOT / "data" / "ui" / "dragon_fish.ico"
     subprocess.run([str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/codepage:65001",
-                    f"/out:{program}", f"/resource:{data},AssistantPayload", "/reference:System.IO.Compression.dll",
+                    f"/out:{program}", f"/win32icon:{icon}", f"/resource:{data},AssistantPayload", "/reference:System.IO.Compression.dll",
                     "/reference:System.IO.Compression.FileSystem.dll", str(launcher), str(info)], check=True)
     program.replace(output)
 

@@ -419,15 +419,14 @@ class FishingApp:
         return tk.Frame(parent, bg=PANEL, highlightbackground=BORDER, highlightthickness=1)
 
     def build(self) -> None:
-        header = tk.Frame(self.root, bg=HEADER)
-        header.pack(fill="x")
-        title = tk.Frame(header, bg=HEADER)
-        title.pack(side="left", padx=10, pady=3)
-        if self.header_icon is not None:
-            tk.Label(title, image=self.header_icon, bg=HEADER, bd=0).pack(side="left", padx=(0, 7))
-        self.label(
-            title, "阿超钓鱼助手", size=14, color="#253953", background=HEADER, bold=True,
-        ).pack(side="left")
+        if not self.embedded:
+            header = tk.Frame(self.root, bg=HEADER)
+            header.pack(fill="x")
+            title = tk.Frame(header, bg=HEADER)
+            title.pack(side="left", padx=10, pady=3)
+            if self.header_icon is not None:
+                tk.Label(title, image=self.header_icon, bg=HEADER, bd=0).pack(side="left", padx=(0, 7))
+            self.label(title, "阿超钓鱼助手", size=14, color="#253953", background=HEADER, bold=True).pack(side="left")
 
         content = tk.Frame(self.root, bg=BACKGROUND)
         content.pack(fill="both", expand=True, padx=9, pady=(8, 5))
@@ -480,7 +479,7 @@ class FishingApp:
         limits.pack(fill="x", pady=(6, 0))
         for column, (caption, variable, maximum, increment, hint) in enumerate((
             ("钓鱼轮数", self.round_limit, MAX_ROUNDS, 1, "0 钓至鱼饵用完"),
-            ("提竿延迟（ms）", self.lift_delay, 500, 10, "0 自动，正数从提竿键出现计时"),
+            ("提竿延迟（ms）", self.lift_delay, 500, 10, "0 自动"),
         )):
             limits.columnconfigure(column, weight=1, uniform="limits")
             pad = (0, 6) if column == 0 else (0, 0)
@@ -989,10 +988,11 @@ class FishingApp:
             self.show_effective_controls(value["tension_target"], value["burst_energy_min"])
         elif kind == "error":
             message = str(value)
-            code = message.split("]", 1)[0] + "]" if message.startswith("[SGS-") else ""
-            self.stage.set(f"运行中断  {code}".strip())
+            if message.startswith("[SGS-"):
+                message = message.partition("]")[2].lstrip()
+            self.stage.set("运行中断")
             self.append_log(message)
-            self.error.configure(text=f"{code}  排查方法见运行记录。".strip())
+            self.error.configure(text="排查方法见运行记录。")
         elif kind == "done":
             self.stop_signal = None
             if self.closing:
@@ -1009,7 +1009,7 @@ class FishingApp:
             if summary is not None:
                 self.stage.set(f"已钓完 · {summary.get('detail') or '可用鱼饵已耗尽'}")
                 self.show_summary(summary)
-            elif value and not str(self.error.cget("text")).startswith("[SGS-"):
+            elif value and not self.error.cget("text"):
                 self.stage.set("已停止")
         return False
 

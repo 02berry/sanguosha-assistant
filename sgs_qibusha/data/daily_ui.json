@@ -75,6 +75,16 @@
       0.725
     ]
   },
+  "daily_personal_heading": {
+    "region": [
+      0.42291666666666666,
+      0.053703703703703705,
+      0.5833333333333334,
+      0.13240740740740742
+    ],
+    "template": "ui/daily/personal_heading.png",
+    "max_distance": 0.12
+  },
   "daily_account_heading": {
     "region": [
       0.45,
@@ -646,6 +656,16 @@
       0.7786458333333334,
       0.7203703703703703
     ]
+  },
+  "daily_fish_result_retry": {
+    "region": [
+      0.64375,
+      0.8083333333333333,
+      0.7770833333333333,
+      0.8740740740740741
+    ],
+    "template": "ui/daily/fish_result_retry.png",
+    "max_distance": 0.13
   },
   "daily_fish_cast": {
     "region": [

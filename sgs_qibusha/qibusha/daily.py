@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
+from threading import RLock
 from unicodedata import normalize
 
 from PIL import Image, ImageChops, ImageStat
@@ -18,7 +19,7 @@ from .daily_tree import find_ingots
 from .game import ENTRY_PROMPTS, Game, region
 from .home_daily import HOUSE_SEEDS, donate, field_markers, locate_rice, number, soil_plots, sow, storage_full, visit_partners
 from .replay import Replay, ReplayError, ScreenTimeout, load_locators
-from .vision import WindowsOcr, normalize_text
+from .vision import Frame, WindowsOcr, normalize_text
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,9 @@ def game_date():
 
 
 class AccountStore:
+    LIMIT = 5
+    _lock = RLock()
+
     def __init__(self, path=None):
         local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
         self.path = Path(path) if path else local / "SanguoshaAssistant" / "daily_accounts.json"
@@ -83,9 +87,23 @@ class AccountStore:
     def update(self, player, **fields):
         if not re.fullmatch(r"\d{6,15}", player, re.ASCII):
             raise ValueError("缺少已核实的玩家 ID")
-        data = self.all()
-        profile = {**data.get(player, {}), **fields}
-        data[player] = profile
+        with self._lock:
+            data = self.all()
+            if player not in data and len(data) >= self.LIMIT:
+                raise ValueError("本机已保存 5 个账号，请先删除一个档案")
+            profile = {**data.get(player, {}), **fields}
+            data[player] = profile
+            self._write(data)
+            return profile
+
+    def delete(self, player):
+        with self._lock:
+            data = self.all()
+            if player in data:
+                del data[player]
+                self._write(data)
+
+    def _write(self, data):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = None
         try:
@@ -96,7 +114,6 @@ class AccountStore:
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
-        return profile
 
 
 def pass_record(days, today=None):
@@ -141,6 +158,47 @@ def read_id(ocr, frame):
             tally[match[1]] = tally.get(match[1], 0) + 1
     preferred = [value for value, count in tally.items() if count >= 2]
     return preferred[0] if len(preferred) == 1 else None
+
+
+def read_nickname(ocr, frame, bounds):
+    for line in ocr.read(frame, bounds, scale=1.5):
+        if match := re.fullmatch(r"\s*(?:玩家昵称|昵称|角色名)\s*[:：]\s*(.{1,24})\s*", line.text):
+            return match[1].strip()
+    return None
+
+
+def read_lobby_nickname(ocr, frame):
+    bounds = region(229, 4, 420, 40)
+    guesses = []
+    for scale in (1.5, 2):
+        lines = ocr.read(frame, bounds, scale=scale)
+        text = "".join(line.text.replace(" ", "") for line in lines)
+        if 1 <= len(text) <= 24 and not any(c in text for c in "，。！：:[]【】"):
+            guesses.append(text)
+    return guesses[0] if len(guesses) == 2 and guesses[0] == guesses[1] else None
+
+
+def read_personal_nickname(ocr, frame):
+    # 这一行字较小。统一到核过的尺寸，避免不同模拟器分辨率改变 OCR 的字形判断。
+    if frame.size != (960, 540):
+        frame = Frame(frame.image.resize((960, 540), Image.Resampling.BICUBIC))
+    continuation = frame.crop(region(285, 520, 352, 550)).convert("RGB")
+    pale = sum(r >= 174 and g >= 135 and b >= 94 for r, g, b in continuation.get_flattened_data())
+    if pale >= continuation.width * continuation.height * .035:
+        options = (((161, 520, 356, 552), 2.6, True), ((159, 510, 357, 557), 3.2, True),
+                   ((163, 515, 356, 553), 2.4, True))
+    else:
+        options = (((165, 520, 281, 551), 2.6, True), ((160, 512, 284, 553), 2.6, True),
+                   ((160, 510, 355, 562), 2.6, True))
+    counts = {}
+    for box, scale, contrast in options:
+        lines = ocr.read(frame, region(*box), scale=scale, contrast=contrast)
+        if len(lines) == 1:
+            text = "".join(lines[0].text.split()).strip("·：:《》")
+            if 1 <= len(text) <= 24 and any(c.isalnum() for c in text):
+                counts[text] = counts.get(text, 0) + 1
+    agreed = [text for text, count in counts.items() if count >= 2]
+    return agreed[0] if len(agreed) == 1 else None
 
 
 class DailyGame(Game):
@@ -262,6 +320,8 @@ class DailyGame(Game):
     def lobby(self):
         screen = self.replay.screen()
         for _ in range(5):
+            if self.hit(screen, "intro") or self.hit(screen, "battle_plus"):
+                raise ReplayError("检测到七步杀对局，已保留现场，请结算后再读取账号")
             if any(self.hit(screen, key) for key in ENTRY_PROMPTS):
                 screen = self._dismiss_entry_prompts(screen, accept=self.ready)
             if self.ready(screen):
@@ -274,6 +334,13 @@ class DailyGame(Game):
             if (point := self.hit(screen, "daily_plus_close")) and self.hit(screen, "daily_open_settings"):
                 self.replay.tap(point)
                 return self.screen_for("daily_lobby")
+            if (point := self.hit(screen, "daily_fish_back_cast")) and (
+                self.hit(screen, "daily_fish_home") or self.hit(screen, "daily_fish_cast") or self.fish_result(screen)
+            ):
+                self.replay.tap(point)
+                self.replay.delay(.6)
+                screen = self.replay.screen()
+                continue
             if self.hit(screen, "daily_back") or self.hit(screen, "daily_activity_back"):
                 screen = self.back(screen=screen)
             for _ in range(4):
@@ -286,44 +353,93 @@ class DailyGame(Game):
                 screen = self.replay.screen()
         raise ReplayError("请让游戏回到大厅后重试日常")
 
-    def account(self):
-        self.lobby()
+    def account(self, *, with_nickname=False):
+        lobby = self.lobby()
+        nickname = read_lobby_nickname(self.replay.ocr, lobby.frame) if with_nickname else None
+        if nickname:
+            self.replay.delay(.25)
+            if read_lobby_nickname(self.replay.ocr, self.replay.screen().frame) != nickname:
+                nickname = None
+        if with_nickname and not nickname:
+            self.point_on(lobby, 75, 62)
+            try:
+                personal = self.screen_for("daily_personal_heading", timeout=3)
+                nickname = read_personal_nickname(self.replay.ocr, personal.frame)
+                self.back("daily_lobby", screen=personal)
+            except ScreenTimeout:
+                self.lobby()
         self.goto("daily_plus", "daily_plus_panel")
         self.goto("daily_open_settings", "daily_settings_account_tab")
         screen = self.goto("daily_settings_account_tab", "daily_account_heading")
         player = read_id(self.replay.ocr, screen.frame)
+        if with_nickname and not nickname:
+            nickname = read_nickname(self.replay.ocr, screen.frame, region(550, 245, 1405, 800))
         self.point_on(screen, 1860, 155)
         self.screen_for("daily_lobby")
         if player is None:
             raise ReplayError("未能两次一致读出玩家 ID，请检查账号信息页")
-        return player
+        return (player, nickname) if with_nickname else player
 
     def signin(self, *, on_open_page=False):
         if not on_open_page:
             self.lobby()
-            self.goto("daily_plus", "daily_plus_panel")
-            self.goto("daily_open_signin", "daily_signin_heading")
+            menu = self.goto("daily_plus", "daily_plus_panel")
+            if entry := self.hit(menu, "daily_open_signin"):
+                self.replay.tap(entry)
+            else:
+                self.action(menu, (330, 563, 906, 729), "签到", "每日签到")
         screen = self.screen_for("daily_signin_heading")
+        signed_today = False
         claimed = 0
-        point = self.hit(screen, "daily_signin_button")
-        if point is None and self._green(screen, region(373, 815, 657, 907), .08):
-            buttons = self.exact(screen, (415, 810, 638, 912), "签到")
-            if len(buttons) == 1:
-                point = buttons[0]
-        if point:
+        if point := self.signin_button(screen):
             self.replay.tap(point)
-            claimed += 1
             self.replay.delay(.6)
-            screen = self.replay.screen()
-            if not self.hit(screen, "daily_signin_heading"):
+            if not self.hit(self.replay.screen(), "daily_signin_heading"):
                 screen = self.dismiss_reward("daily_signin_heading")
+            screen = self.replay.wait(
+                lambda current: current if self.hit(current, "daily_signin_heading")
+                and self.signin_complete(current) else None,
+                timeout=7, description="确认签到后的页面状态",
+            )
+            signed_today = True
+        elif not self.signin_complete(screen):
+            raise ReplayError("已进入签到页，但未确认绿色签到键或已签到状态")
         for upper, lower in ((323, 403), (583, 661), (845, 932)):
             if self.action(screen, (1065, upper, 1292, lower), "领取", required=False):
                 claimed += 1
                 self.replay.delay(.45)
                 screen = self.dismiss_reward("daily_signin_heading")
         self.back()
-        return f"签到／累计奖励已处理 {claimed} 项" if claimed else "签到和累计奖励暂无可领取，已跳过"
+        status = "今日签到成功" if signed_today else "今日已签到"
+        return f"{status} · 累计奖励领取 {claimed} 项" if claimed else status
+
+    def signin_button(self, screen):
+        bounds = (360, 817, 678, 903)
+        if self.signin_green(screen, bounds):
+            return self.hit(screen, "daily_signin_button") or self.point(screen, 520, 861)
+        if (point := self.hit(screen, "daily_signin_button")) and self._green(screen, region(*bounds), .08):
+            return point
+        return None
+
+    @staticmethod
+    def signin_green(screen, bounds):
+        image = screen.frame.crop(region(*bounds)).convert("RGB").resize((28, 14))
+        olive = sum(g >= r + 5 and r >= b + 20 and g >= 80 for r, g, b in image.get_flattened_data())
+        return olive >= image.width * image.height * .52
+
+    def signin_complete(self, screen):
+        bounds = (432, 821, 611, 898)
+        if self.exact(screen, bounds, "已签到", "今日已签到", "签到成功"):
+            return True
+        if self.signin_green(screen, bounds) or self._green(screen, region(*bounds), .08):
+            return False
+        for box, scale in (((330, 776, 705, 848), 2.7), ((340, 774, 590, 839), 3.4)):
+            if any("明天再来" in normalize_text(row.text) for row in self.lines(screen, box, scale=scale, contrast=True)):
+                return True
+        image = screen.frame.crop(region(*bounds)).convert("RGB").resize((24, 12))
+        grey = sum(max(pixel) - min(pixel) <= 24 and 58 <= max(pixel) <= 211
+                   for pixel in image.get_flattened_data())
+        return grey >= image.width * image.height * .57
 
     def dismiss_reward(self, anchor):
         screen = self.replay.screen()
@@ -802,6 +918,8 @@ class DailyGame(Game):
             return self.goto("daily_fish_back_cast", "daily_fish_home")
         if self.hit(screen, "daily_fish_home"):
             return screen
+        if not for_daily and self.hit(screen, "daily_fish_back_cast") and self.fish_result(screen):
+            return screen
         if not self.hit(screen, "daily_market_heading"):
             self.lobby()
             screen = self.goto("daily_open_activity", "daily_activity")
@@ -836,6 +954,9 @@ class DailyGame(Game):
 
     def fish_resource_offer(self, screen):
         return self.hit(screen, "daily_fish_resource_title") and self.hit(screen, "daily_fish_resource_row")
+
+    def fish_result(self, screen):
+        return self.hit(screen, "daily_fish_result_retry") or self.exact(screen, (1135, 846, 1590, 991), "再钓一次")
 
     def download_fishing_resources(self, screen):
         if point := self.hit(screen, "daily_fish_resource_button"):
@@ -1176,3 +1297,15 @@ def open_daily_game(connection, package, stopped, log):
     except Exception:
         device.close()
         raise
+
+
+def verify_account(connection, package, stopped, player, log):
+    """校验档案对应的登录角色，通过后才交给玩法执行器。"""
+    game = open_daily_game(connection, package, stopped, log)
+    try:
+        game.initial_signin(claim=False)
+        if game.account() != player:
+            raise ReplayError("当前登录角色与所选账号档案不一致，请切换角色后重试")
+        return game.replay.device.boot_id
+    finally:
+        game.replay.device.close()

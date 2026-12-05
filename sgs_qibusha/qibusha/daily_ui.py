@@ -3,11 +3,11 @@
 from datetime import datetime
 from threading import Event, Thread
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from .__main__ import ROOT
 from .adb import exclusive_run
-from .daily import AccountStore, BAITS, DEFAULT_TASKS, FARM_BAITS, TASKS, game_date, open_daily_game
+from .daily import BAITS, DEFAULT_TASKS, FARM_BAITS, TASKS, game_date, open_daily_game
 from .desktop import bind_client, describe, device_wait
 from .diagnostics import diagnose, format_diagnostic
 from .embedded import run_module, target_options
@@ -20,12 +20,12 @@ from .replay import ReplayError, Stopped
 class DailyPage:
     def __init__(self, host, parent):
         self.host = host
-        self.store = AccountStore()
+        self.store = host.store
         self.stopped = None
         self.player = None
         self.profile = {}
         self.restoring = False
-        self.identity = tk.StringVar(value="请先在上方选择模拟器和客户端，再体检账号。")
+        self.identity = tk.StringVar(value="")
         self.info = tk.StringVar()
         self.status = tk.StringVar(value="等待开始")
         self.flags = {key: tk.BooleanVar(value=task.default) for key, task in TASKS.items()}
@@ -39,8 +39,13 @@ class DailyPage:
         frame.pack(fill="both", expand=True)
         head = ttk.Frame(frame)
         head.pack(fill="x", pady=(0, 5))
-        self.inspect_button = ttk.Button(head, text="体检账号", command=lambda: self.start(inspect=True))
+        self.inspect_button = ttk.Button(head, text="个性化账号", command=lambda: self.start(inspect=True))
         self.inspect_button.pack(side="left", padx=(0, 6))
+        host.account_picker(head).pack(side="left", padx=(0, 6))
+        self.rename_button = ttk.Button(head, text="改昵称", command=self.rename_account, state="disabled")
+        self.rename_button.pack(side="left", padx=(0, 6))
+        self.delete_button = ttk.Button(head, text="删除档案", command=self.delete_account, state="disabled")
+        self.delete_button.pack(side="left", padx=(0, 6))
         self.copy_button = ttk.Button(head, text="复制玩家 ID", command=self.copy_id, state="disabled")
         self.copy_button.pack(side="left", padx=(0, 6))
         ttk.Label(head, textvariable=self.identity, style="Section.TLabel").pack(side="left", padx=5)
@@ -75,7 +80,7 @@ class DailyPage:
         ttk.Label(seed_row, text="家园播种").pack(side="left", padx=(2, 8))
         self.seed_box = ttk.Combobox(seed_row, textvariable=self.seed, values=("保留游戏现有设置", *HOUSE_SEEDS),
                                      width=17, state="readonly")
-        describe(self.seed_box, "使用体检确认的家园种子选项。未确认时保留游戏当前设置。").pack(side="left")
+        describe(self.seed_box, "使用账号档案确认的家园种子选项。未确认时保留游戏当前设置。").pack(side="left")
         self.seed_box.bind("<<ComboboxSelected>>", lambda _event: self.save_choices())
         self.controls.append((self.seed_box, "readonly"))
 
@@ -166,15 +171,47 @@ class DailyPage:
             self.restore({})
             self.save_choices()
 
-    def selection_changed(self):
+    def selection_changed(self, player=None, profile=None):
+        if player:
+            self.show_profile(player, profile, True)
+            return
         if self.stopped is None:
             self.player = None
             self.profile = {}
-            self.identity.set("所选设备或渠道已变更，请重新体检账号。")
+            self.identity.set("")
             self.info.set("")
             self.timeline.update_profile({})
             self.copy_button.configure(state="disabled")
             self.restore({})
+        self.update_account_buttons()
+
+    def update_account_buttons(self):
+        state = "normal" if self.host.selected_player and not self.host.owner else "disabled"
+        self.delete_button.configure(state=state)
+        self.rename_button.configure(state=state)
+
+    def ask_nickname(self, initial=""):
+        while (value := simpledialog.askstring("账号昵称", "请输入容易辨认的昵称（最多 24 字）",
+                                                  initialvalue=initial, parent=self.host.root)) is not None:
+            value = value.strip()
+            if 1 <= len(value) <= 24:
+                return value
+            initial = value
+        return None
+
+    def rename_account(self):
+        player = self.host.selected_player
+        if player and (nickname := self.ask_nickname(self.profile.get("nickname", ""))):
+            self.store.update(player, nickname=nickname)
+            self.host.reload_accounts(player)
+
+    def delete_account(self):
+        player = self.host.selected_player
+        nickname = self.profile.get("nickname") or self.host.account_label.get()
+        if player and messagebox.askyesno("删除本地档案", f"删除本机的「{nickname}」账号档案？",
+                                          parent=self.host.root):
+            self.store.delete(player)
+            self.host.reload_accounts()
 
     def copy_id(self):
         if self.player:
@@ -187,6 +224,7 @@ class DailyPage:
         self.start_button.configure(state="disabled" if owner else "normal")
         for widget, state in self.controls:
             widget.configure(state="disabled" if owner == "日常" else state)
+        self.update_account_buttons()
 
     def start(self, *, inspect=False):
         choices = self.selected()
@@ -200,10 +238,11 @@ class DailyPage:
             return
         self.stopped = Event()
         self.stop_button.configure(state="normal")
-        self.status.set("正在体检" if inspect else "正在核对账号")
-        self.append("开始账号体检" if inspect else "开始执行已选日常")
+        self.status.set("正在读取账号资料" if inspect else "正在核对账号")
+        self.append("开始个性化账号" if inspect else "开始执行已选日常")
+        player, index = self.host.account_route()
         args = (inspect, self.host.device_choice.get(), self.host.client.get(), self.stopped,
-                self.player, choices)
+                player, choices, index)
         Thread(target=self.run, args=args, daemon=True).start()
 
     def stop(self):
@@ -215,32 +254,44 @@ class DailyPage:
     def emit(self, kind, value):
         self.host.events.put(("日常", kind, value))
 
-    def run(self, inspect, emulator, client, stopped, expected, choices):
+    def run(self, inspect, emulator, client, stopped, expected, choices, index=None):
         game = None
-        status = "体检完成" if inspect else "日常已结束"
+        status = "账号资料已读取" if inspect else "日常已结束"
         try:
             with exclusive_run(ROOT / "runs"):
-                connection, package = bind_client(emulator, client, device_wait(stopped))
+                connection, package = bind_client(emulator, client, device_wait(stopped), instance_index=index)
                 channel = next(key for key, value in CLIENTS.items() if value == package)
                 self.emit("device", f"{connection.emulator.name} · {channel}")
                 game = open_daily_game(connection, package, stopped, lambda line: self.emit("log", line))
-                # 体检阶段只读取和切换页面。实际任务核对 ID 后再领取可见奖励。
+                # 读取档案阶段只读取和切换页面。实际任务核对 ID 后再领取可见奖励。
                 game.initial_signin(claim=False)
-                player = game.account()
-                if expected and expected != player and not inspect:
-                    raise ReplayError("账号已切换，请先体检当前玩家再执行所选日常")
                 if inspect:
-                    self.check(game, player, connection, package, stopped, channel)
+                    player, nickname = game.account(with_nickname=True)
                 else:
-                    self.store.update(player, channel=channel, preferences=choices)
+                    player = game.account()
+                if expected and expected != player:
+                    raise ReplayError("账号已切换，请确认所选昵称对应的当前登录角色")
+                if inspect:
+                    profile = self.store.get(player)
+                    if not profile and len(self.store.all()) >= self.store.LIMIT:
+                        raise ReplayError("本机已保存 5 个账号，请先删除一个档案")
+                    fields = self.check(game, player, connection, package, stopped, channel)
+                    fields.update(emulator=connection.emulator.name, instance_index=connection.emulator.index,
+                                  nickname=profile.get("nickname") or nickname)
+                    self.emit("personalized", (player, fields))
+                else:
+                    profile = self.store.get(player)
+                    if profile:
+                        profile = self.store.update(player, channel=channel, preferences=choices)
                     if count := self.execute(game, player, connection, package, stopped, choices):
                         status = f"日常已结束 · {count} 项待复核"
-                self.emit("profile", (player, self.store.get(player), inspect))
+                    if profile:
+                        self.emit("profile", (player, profile, False))
         except Stopped:
             status = "已停止"
         except Exception as error:
             fault = self.daily_error(error, emulator)
-            status = f"运行中断 · {fault['code']}"
+            status = f"运行中断 · {fault['title']}"
         finally:
             if game is not None:
                 game.replay.device.close()
@@ -276,7 +327,7 @@ class DailyPage:
             if isinstance(error, Stopped):
                 raise
             self.emit("log", f"屯田周月卡尚未确认。{error}")
-        self.store.update(player, **fields)
+        return fields
 
     def execute(self, game, player, connection, package, stop, choices):
         handlers = {
@@ -370,7 +421,8 @@ class DailyPage:
     def show_profile(self, player, profile, restore):
         self.player, self.profile = player, profile
         self.copy_button.configure(state="normal")
-        self.identity.set(f"玩家 ID ····{player[-4:]}　{profile.get('channel', '')}")
+        self.identity.set(f"{profile.get('channel', '')} · {profile.get('emulator', '')}".strip(" ·"))
+        self.update_account_buttons()
         if restore:
             self.restore(profile.get("preferences", {}))
         self.timeline.update_profile(profile)
@@ -391,6 +443,16 @@ class DailyPage:
             self.append(value)
         elif kind == "profile":
             self.show_profile(*value)
+        elif kind == "personalized":
+            player, fields = value
+            if not fields.get("nickname"):
+                fields["nickname"] = self.ask_nickname()
+            if fields["nickname"]:
+                self.store.update(player, **fields)
+                self.host.reload_accounts(player)
+                self.append("账号档案已保存")
+            else:
+                self.append("已取消保存账号档案")
         elif kind == "incident":
             self.host.note_incident(value)
         elif kind == "done":

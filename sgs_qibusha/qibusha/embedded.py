@@ -12,6 +12,7 @@ from tkinter import ttk
 from .__main__ import ROOT
 from .activities import prepare_activity
 from .adb import exclusive_run
+from .daily import verify_account
 from .desktop import bind_client, device_wait
 from .diagnostics import diagnose, format_diagnostic
 from .emulators import CLIENTS
@@ -123,10 +124,12 @@ class EmbeddedPage:
             return
         self.stopped, self.finished = Event(), Event()
         self.host.device_status.set("正在连接所选账号")
+        player, index = self.host.account_route() if self.mode == "fishing" else (None, None)
+        preferred = self.host.emulator_focus.preferred() if self.mode == "fishing" else None
         Thread(target=self.bind, args=(value, self.host.device_choice.get(), self.host.client.get(),
-                                       self.stopped, self.finished), daemon=True).start()
+                                       self.stopped, self.finished, player, index, preferred), daemon=True).start()
 
-    def bind(self, options, emulator, client, stopped, finished):
+    def bind(self, options, emulator, client, stopped, finished, player=None, index=None, preferred=None):
         try:
             with exclusive_run(ROOT / "runs"):
                 observe = options["observe"]
@@ -145,11 +148,14 @@ class EmbeddedPage:
                         self.emit("notice", format_diagnostic(item))
 
                 connection, package = bind_client(emulator, client, device_wait(stopped), observe_only=bind_read_only,
-                                                  selected=prepare_device)
+                                                  selected=prepare_device, instance_index=index, preferred=preferred)
                 channel = next(name for name, value in CLIENTS.items() if value == package)
                 self.emit("device", f"{connection.emulator.name} · {channel}")
                 if not bind_read_only and not stopped.is_set():
-                    prepare_activity(connection, package, stopped, lambda _line: None, fishing=self.mode == "fishing")
+                    log = lambda line: self.emit("notice", line)
+                    if player:
+                        verify_account(connection, package, stopped, player, log)
+                    prepare_activity(connection, package, stopped, log, fishing=self.mode == "fishing")
                 response = {"error": "已停止"} if stopped.is_set() else target_options(connection, package)
                 self.emit("bound", response)
                 finished.wait()
@@ -180,7 +186,7 @@ class EmbeddedPage:
     def show_incident(self, error):
         item = diagnose(error, mode=self.name, code="SGS-401")
         self.host.note_incident(item)
-        self.show_error(format_diagnostic(item))
+        self.show_error(f"{item['title']} · {item['detail']}\n{item['action']}")
 
     def handle(self, kind, value):
         if kind == "ready":
@@ -235,7 +241,7 @@ def run_module(mode, options, stop, emit):
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         env={**os.environ, "PYTHONIOENCODING": "utf-8"},
     ) as child:
-        child.stdin.write(json.dumps(options, ensure_ascii=False) + "\n")
+        child.stdin.write(json.dumps(options) + "\n")
         child.stdin.flush()
 
         complete = Event()

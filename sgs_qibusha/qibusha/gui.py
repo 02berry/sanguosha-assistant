@@ -19,6 +19,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageTk
 from .__main__ import DATA, ROOT, configure, positive, settings_profile_applier
 from .adb import Device, DeviceError, DeviceTransportError, HostMemoryPressure, exclusive_run
 from .catalog import load_titles, read_json
+from .daily import verify_account
 from .failures import load_failures
 from .game import Game
 from .emulators import AUTO, CLIENTS, MuMuRecovery, connect_running, installed_emulators
@@ -259,7 +260,7 @@ class Window:
         self.root = root
         self.parent = parent if parent is not None else root
         self.host = host
-        self.library_width = 224
+        self.library_width = 246
         self.progress_log = progress_log
         self.events = Queue()
         self.stopped = Event()
@@ -295,9 +296,10 @@ class Window:
         self.check_settings = tk.BooleanVar(value=True)
         self.follow = tk.BooleanVar(value=True)
         self.filter = tk.StringVar()
-        self.status = tk.StringVar(value="等待运行")
+        self.status = tk.StringVar()
+        self.run_state = tk.StringVar(value="待启动")
         self.coverage = tk.StringVar()
-        self.progress = tk.StringVar(value="账号进度待连接")
+        self.progress = tk.StringVar(value="账号进度待确认")
         self.clock = tk.StringVar(value="00:00")
         self.average = tk.StringVar(value="—")
         self.eta = tk.StringVar(value="—")
@@ -306,7 +308,7 @@ class Window:
         self.timing_samples = {}
         self.stage_heading = tk.StringVar()
         self.stage_meta = tk.StringVar()
-        self.current = tk.StringVar(value="尚未开始运行")
+        self.current = tk.StringVar()
         self.step_heading = tk.StringVar()
         self.stage_time = tk.StringVar(value="")
 
@@ -379,10 +381,14 @@ class Window:
         header.pack(fill="x")
         settings = ttk.Frame(header)
         settings.pack(side="left", fill="x", expand=True)
-        elapsed_card(header, (("总用时", self.clock), ("平均每关", self.average), ("预计剩余", self.eta)))
+        elapsed_card(header, (("状态", self.run_state), ("总用时", self.clock),
+                              ("平均每关", self.average), ("预计剩余", self.eta)), wide=True)
         indicators = ttk.Frame(settings)
         indicators.pack(fill="x", pady=(0, 4))
         ttk.Label(indicators, textvariable=self.coverage, style="Muted.TLabel").pack(side="left")
+        if self.host:
+            ttk.Label(indicators, text="角色").pack(side="left", padx=(0, 4))
+            self.host.account_picker(indicators).pack(side="left")
         ttk.Label(indicators, textvariable=self.progress, style="Muted.TLabel").pack(side="left", padx=10)
 
         controls = ttk.Frame(settings)
@@ -395,7 +401,7 @@ class Window:
         self.stop_button.pack(side="left", padx=8)
         self.open_button = ttk.Button(controls, text="打开本次记录", state="disabled", command=self.open_report)
         self.open_button.pack(side="left")
-        recovery = ttk.Frame(settings)
+        recovery = ttk.Frame(pane)
         recovery.pack(fill="x", pady=(4, 2))
         options = (
             ("通关后领奖", self.claim, "Primary", None, "全部通关后集中领取七步杀奖励。"),
@@ -443,7 +449,7 @@ class Window:
         ttk.Label(search, text="关号或名称").pack(side="left")
         ttk.Entry(search, textvariable=self.filter, width=12).pack(side="left", fill="x", expand=True, padx=(7, 0))
         self.library = self.make_tree(library, (
-            ("stage", "关号", 38), ("title", "关卡", 111), ("estimate", "预估秒", 55),
+            ("stage", "关号", 38), ("title", "关卡", 111), ("estimate", "预计时间（s）", 91),
         ), expand_column="title")
         self.library.bind("<<TreeviewSelect>>", self.select_stage)
         self.filter.trace_add("write", lambda *_: self.refresh_library())
@@ -470,7 +476,7 @@ class Window:
         self.table.bind("<<TreeviewSelect>>", self.select_report_stage)
         self.steps = self.make_tree(board, (
             ("step", "步骤", 43), ("action", "操作", 228), ("state", "状态", 73),
-            ("elapsed", "画面等待", 70), ("interval", "助手间隔", 70),
+            ("elapsed", "画面等待", 70), ("interval", "点击间隔", 70),
         ), expand_column="action", height=5)
         for key, tint in (("waiting", "#FFF4DA"), ("sent", "#E8F6EF"), ("timeout", "#FCE9E9"),
                           ("uncertain", "#FCE9E9"), ("skipped", "#EFF2F7"), ("settled", "#E8F6EF")):
@@ -603,7 +609,7 @@ class Window:
             if searched and (not str(stage).startswith(searched) if searched.isdecimal()
                              else searched not in recipe.title.casefold()):
                 continue
-            estimate = f"{self.estimates[stage]:.0f}" if str(stage) in self.timing_samples else f"约{self.estimates[stage]:.0f}"
+            estimate = f"{self.estimates[stage]:.0f}"
             self.library.insert("", "end", iid=str(stage), values=(stage, recipe.title, estimate))
         if self.viewing is not None and self.library.exists(str(self.viewing)):
             self.library.selection_set(str(self.viewing))
@@ -1086,7 +1092,9 @@ class Window:
             self.root.title("三国杀七步杀助手 · 操作窗口")
         if self.host and not self.host.acquire("七步杀", self.stop):
             return
+        player, instance_index = self.host.account_route() if self.host else (None, None)
         self.stopped.clear()
+        self.run_state.set("运行中")
         self.clock.set("00:00")
         self.started = time.monotonic()
         self.directory = None
@@ -1094,7 +1102,8 @@ class Window:
         self.active_stage = None
         self.action_runs.clear()
         self.images.clear()
-        self.progress.set("账号进度待连接")
+        if not player:
+            self.show_account_progress(None)
         self.stage_time.set("")
         self.average.set("—")
         self.eta_plan = None
@@ -1116,7 +1125,8 @@ class Window:
         self.table.delete(*self.table.get_children())
         self.worker = Thread(
             target=self.run, args=(stage, self.claim.get(), self.restart.get(), self.reconnect.get(),
-                                   self.check_settings.get(), self.client.get(), self.device_choice.get()),
+                                   self.check_settings.get(), self.client.get(), self.device_choice.get(),
+                                   player, instance_index),
             daemon=True,
         )
         self.worker.start()
@@ -1126,10 +1136,18 @@ class Window:
         self.status.set("正在停止，保留当前游戏画面。")
         self.stop_button.configure(state="disabled")
 
-    def run(self, stage, claim, restart, reconnect, check_settings, client_name, emulator_name):
+    def show_account_progress(self, progress):
+        if isinstance(progress, dict) and "cleared" in progress and "total" in progress:
+            self.progress.set(f"账号通关 {progress['cleared']} / {progress['total']} 关")
+        else:
+            self.progress.set("账号进度待确认")
+
+    def run(self, stage, claim, restart, reconnect, check_settings, client_name, emulator_name,
+            player=None, instance_index=None):
         try:
             with exclusive_run(ROOT / "runs"):
-                self.run_bound(stage, claim, restart, reconnect, check_settings, client_name, emulator_name)
+                self.run_bound(stage, claim, restart, reconnect, check_settings, client_name, emulator_name,
+                               player, instance_index)
         except Stopped:
             self.events.put(("status", "已停止"))
         except Exception as error:
@@ -1138,13 +1156,21 @@ class Window:
         finally:
             self.events.put(("done", None))
 
-    def run_bound(self, stage, claim, restart, reconnect, check_settings, client_name, emulator_name):
+    def run_bound(self, stage, claim, restart, reconnect, check_settings, client_name, emulator_name,
+                  player=None, instance_index=None):
         wait = device_wait(self.stopped)
-        connection, package = bind_client(emulator_name, client_name, wait)
+        connection, package = bind_client(emulator_name, client_name, wait, instance_index=instance_index)
         emulator = connection.emulator
         client = next(name for name, value in CLIENTS.items() if value == package)
         self.events.put(("binding", f"{emulator.name} · {client}"))
         notify = lambda message: self.events.put(("status", message))
+        if player:
+            resumed = False
+            if self.paused_battle and self.paused_battle.get("player") == player:
+                boot = connection.shell("cat", "/proc/sys/kernel/random/boot_id").decode("ascii").strip()
+                resumed = self.paused_battle["binding"] == (emulator.name, connection.serial, package, boot)
+            if not resumed:
+                verify_account(connection, package, self.stopped, player, notify)
         session = ClientSession(package, client, reconnect)
         locators, recipes = configure()
         apply_game_profile = settings_profile_applier() if check_settings else None
@@ -1207,8 +1233,10 @@ class Window:
                 active = replay.device
                 self.paused_battle = {
                     **saved, "binding": (emulator.name, active.serial, active.package, active.boot_id),
-                    "actions": recipes[saved["stage"]].actions,
+                    "actions": recipes[saved["stage"]].actions, "player": player,
                 }
+            if player and self.host and (progress := report.info.get("ending_progress")):
+                self.host.store.update(player, seven=progress)
             phase = report.info["phase"]
             if phase in ("held_at_stage", "incomplete_scan"):
                 held = report.info.get("held_stage")
@@ -1244,7 +1272,7 @@ class Window:
                         self.host.note_incident(value)
                     else:
                         record_diagnostic(value)
-                    self.status.set(format_diagnostic(value).splitlines()[0])
+                    self.status.set(f"{value['title']} · {value['detail']}")
                 elif action == "devices":
                     if not self.worker:
                         self.device_status.set(value)
@@ -1269,6 +1297,7 @@ class Window:
                         self.refresh_failures_window()
                 elif action == "done":
                     self.worker = None
+                    self.run_state.set("暂停中" if self.stopped.is_set() or self.paused_battle else "待启动")
                     self.start_button.configure(state="normal")
                     self.single_button.configure(state="normal" if self.viewing else "disabled")
                     self.stop_button.configure(state="disabled")

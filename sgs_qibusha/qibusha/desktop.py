@@ -24,9 +24,11 @@ def device_wait(stopped):
     return wait
 
 
-def bind_client(emulator_name, client_name, wait, *, observe_only=False, selected=None):
+def bind_client(emulator_name, client_name, wait, *, observe_only=False, selected=None, instance_index=None,
+                preferred=None):
     connection, package = select_connection(installed_emulators(), emulator_name, client_name, wait,
-                                            start_emulator=not observe_only, selected=selected)
+                                            start_emulator=not observe_only, selected=selected,
+                                            instance_index=instance_index, preferred=preferred)
     if observe_only:
         if connection.foreground() != package:
             raise DeviceError("请先在所选模拟器打开目标客户端")
@@ -44,16 +46,16 @@ def duration_text(seconds):
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
 
 
-def elapsed_card(parent, items):
+def elapsed_card(parent, items, *, wide=False):
     style = ttk.Style(parent)
     style.configure("Clock.TFrame", background="#E7EAF5")
     style.configure("ClockValue.TLabel", background="#E7EAF5", foreground="#242D47",
-                    font=("Consolas", 14, "bold"), anchor="center")
+                    font=("Microsoft YaHei UI", 16 if wide else 14, "bold"), anchor="center")
     style.configure("ClockLabel.TLabel", background="#E7EAF5", foreground="#4C5872", anchor="center")
     card = ttk.Frame(parent, padding=(5, 6), style="Clock.TFrame")
     card.pack(side="right", anchor="n", padx=(8, 0))
     for column, (label, value) in enumerate(items):
-        card.columnconfigure(column, uniform="clock", minsize=76)
+        card.columnconfigure(column, uniform="clock", minsize=86 if wide else 76)
         ttk.Label(card, text=label, anchor="center", style="ClockLabel.TLabel").grid(row=0, column=column, sticky="ew")
         ttk.Label(card, textvariable=value, anchor="center", style="ClockValue.TLabel").grid(row=1, column=column, sticky="ew")
     return card
